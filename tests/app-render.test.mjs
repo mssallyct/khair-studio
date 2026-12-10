@@ -14,15 +14,130 @@ import { webcrypto } from "node:crypto";
 
 // Exercise the real HTML render functions without opening any browser or
 // touching a user's session/storage. DOM event bindings are inert test doubles.
-const source = readFileSync(new URL("../js/app.js",import.meta.url),"utf8").replace(/^import .*;\n/gm,"").replace("boot();","");
+const source = readFileSync(new URL("../js/app.js",import.meta.url),"utf8").replace(/^import .*;\r?\n/gm,"").replace("boot();","");
 function renderContext() {
-  const root = {addEventListener() {}};
+  const root = {
+    addEventListener(event, handler) { this[event] = handler; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
   const context = createContext({...rules,...access,...rewardViews,normalizeRemarks,sortedActiveCatalog,quoteRewards,rewardStatus,crypto:webcrypto,structuredClone,summarizeRevenue,buildMemberDetail,document:{querySelector:()=>root}});
   runInContext(source,context);
   runInContext('state.profile={id:"admin-howood",username:"howood",name:"Howood",role:"admin",active:true};',context);
   runInContext(`api={demoMode:true}; state.data={profiles:[{id:"member-1",name:"測試會員",role:"member"}],appointments:[],sales:[],catalog:[{id:"svc",kind:"service",name:"護理",price:600,active:true}],stylists:[{id:"sty-a",name:"髮型師",active:true}],assistants:[],stamps:[{member_id:"member-1",delta:3}]}; state.modal={type:"sale",memberId:"member-1",redemption:4}; state.saleItems=[{catalogId:"svc",kind:"service",name:"護理",quantity:1,unitPrice:600}];`,context);
   return context;
 }
+
+test("首次讀取失敗顯示重試，重試成功後開啟營運總覽", async () => {
+  const context = renderContext();
+  runInContext(`
+    const dashboard = state.data;
+    state.data = null;
+    state.modal = null;
+    api.backendMode = true;
+    api.getSession = async () => ({user:{id:state.profile.id}});
+    api.getAdminDashboard = async () => { throw new Error("內部連線資料"); };
+    api.getExpiryNotices = async () => [];
+    api.listAdmins = async () => [];
+  `, context);
+
+  const load = runInContext("refresh()", context);
+  assert.match(runInContext("root.innerHTML", context), /正在載入資料/);
+  await load;
+  const errorView = runInContext("root.innerHTML", context);
+  assert.match(errorView, /暫時無法載入資料/);
+  assert.match(errorView, /data-action="refresh"[^>]*>重試載入/);
+  assert.doesNotMatch(errorView, /內部連線資料|匯出 Excel|營運總覽/);
+
+  runInContext("api.getAdminDashboard = async () => dashboard", context);
+  await runInContext(`root.click({target:{closest:selector => selector === "[data-action]" ? {dataset:{action:"refresh"}} : null}})`, context);
+  const recovered = runInContext("root.innerHTML", context);
+  assert.match(recovered, /營運總覽/);
+  assert.doesNotMatch(recovered, /暫時無法載入資料|暫時未能同步/);
+});
+
+test("次要資料同步失敗仍保留上一版資料，重試後成套更新", async () => {
+  const context = renderContext();
+  runInContext(`
+    state.view = "members";
+    state.modal = null;
+    state.expiryNoticeRows = [];
+    state.adminAccounts = [{id:"previous-admin"}];
+    const previous = {data:state.data, notices:state.expiryNoticeRows, admins:state.adminAccounts};
+    const dashboard = structuredClone(state.data);
+    dashboard.profiles[0].name = "同步後會員";
+    api.backendMode = true;
+    api.getSession = async () => ({user:{id:state.profile.id}});
+    api.getAdminDashboard = async () => dashboard;
+    api.getExpiryNotices = async () => { throw new Error("讀取提醒失敗"); };
+    api.listAdmins = async () => [{id:"updated-admin"}];
+  `, context);
+
+  await runInContext("refresh()", context);
+  const staleView = runInContext("root.innerHTML", context);
+  assert.match(staleView, /暫時未能同步/);
+  assert.match(staleView, /測試會員/);
+  assert.doesNotMatch(staleView, /同步後會員/);
+  assert.equal(runInContext("state.data === previous.data && state.expiryNoticeRows === previous.notices && state.adminAccounts === previous.admins", context), true);
+
+  runInContext("api.getExpiryNotices = async () => []", context);
+  await runInContext("refresh()", context);
+  assert.match(runInContext("root.innerHTML", context), /同步後會員/);
+  assert.doesNotMatch(runInContext("root.innerHTML", context), /暫時未能同步/);
+  assert.equal(runInContext("state.adminAccounts[0].id", context), "updated-admin");
+});
+
+test("登出後舊同步回覆不會把前一個帳戶資料帶回來", async () => {
+  const context = renderContext();
+  runInContext(`
+    const oldDashboard = state.data;
+    const newDashboard = structuredClone(state.data);
+    newDashboard.profiles[0].name = "新帳戶會員";
+    state.expiryNoticeRows = [{memberId:"member-1"}];
+    state.adminAccounts = [{id:"old-admin"}];
+    let finishOldRequest;
+    let finishSignOut;
+    api.backendMode = true;
+    api.getAdminDashboard = () => new Promise(resolve => { finishOldRequest = resolve; });
+    api.getExpiryNotices = async () => [];
+    api.listAdmins = async () => [];
+    api.signOut = () => new Promise(resolve => { finishSignOut = resolve; });
+  `, context);
+  const outdated = runInContext("refresh()", context);
+  const logout = runInContext(`root.click({target:{closest:selector => selector === "[data-action]" ? {dataset:{action:"logout"}} : null}})`, context);
+  assert.match(runInContext("root.innerHTML", context), /正在登出/);
+  assert.doesNotMatch(runInContext("root.innerHTML", context), /管理員登入|營運總覽/);
+  runInContext("finishSignOut()", context);
+  await logout;
+  assert.match(runInContext("root.innerHTML", context), /管理員登入/);
+  assert.equal(runInContext("state.data === null && state.modal === null && state.expiryNoticeRows === null && state.adminAccounts.length === 0 && state.saleItems.length === 0", context), true);
+
+  runInContext(`
+    state.profile = {id:"sally",username:"sally",name:"Sally",role:"admin",active:true};
+    state.view = "members";
+    api.getAdminDashboard = async () => newDashboard;
+  `, context);
+  await runInContext("refresh()", context);
+  runInContext("finishOldRequest(oldDashboard)", context);
+  await outdated;
+  const newView = runInContext("root.innerHTML", context);
+  assert.match(newView, /新帳戶會員/);
+  assert.doesNotMatch(newView, /測試會員|暫時未能同步/);
+});
+
+test("同步時登入失效會清除舊會員資料並返回登入頁", async () => {
+  const context = renderContext();
+  runInContext(`
+    toast = message => { globalThis.lastToast = message; };
+    api.backendMode = true;
+    api.getSession = async () => null;
+    api.getAdminDashboard = async () => { throw new Error("登入已失效"); };
+  `, context);
+  await runInContext("refresh()", context);
+  assert.match(runInContext("root.innerHTML", context), /管理員登入/);
+  assert.equal(runInContext("state.data", context), null);
+  assert.match(context.lastToast, /請重新登入/);
+});
 
 test('新增預約包含新客自動入會，無會員亦可提交，有穩定防重複編號',()=>{
  const context=renderContext();runInContext('api.backendMode=true;state.modal={type:"appointment"};state.data.profiles=[];',context);

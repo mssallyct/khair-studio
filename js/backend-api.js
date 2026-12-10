@@ -10,9 +10,14 @@ export class BackendApi {
     // Use POST for authenticated reads as well: an older installed v19 worker
     // cached arbitrary GET responses regardless of Cache-Control.
     if(method==="GET"){method="POST";path=`/query${path}`;body={};}
-    const response=await fetch(`${this.base}${path}`,{method,headers:{"Content-Type":"application/json",...(this.token?{Authorization:`Bearer ${this.token}`}:{})},credentials:"omit",cache:"no-store",...(body?{body:JSON.stringify(body)}:{})});
+    const token = this.token;
+    const response=await fetch(`${this.base}${path}`,{method,headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})},credentials:"omit",cache:"no-store",...(body?{body:JSON.stringify(body)}:{})});
+    if (response.status === 401 && this.token === token) {
+      this.token = null;
+      this.profile = null;
+    }
     let result;try{result=await response.json();}catch{throw new Error("後端回覆無法讀取，請勿重複收款。");}
-    if(!response.ok){if(response.status===401){this.token=null;this.profile=null;}throw new Error(result.error || "未能連接後端；沒有切換至本機資料。");}
+    if(!response.ok){throw new Error(result.error || "未能連接後端；沒有切換至本機資料。");}
     return result;
   }
   async signIn(username,password){const r=await this.request("/login",{method:"POST",body:{username,password}});this.token=r.accessToken;this.profile=r.profile;return {user:{id:r.profile.id},expires_at:r.expiresAt};}

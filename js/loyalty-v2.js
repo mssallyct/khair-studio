@@ -119,29 +119,49 @@ export function quoteRewards({ wallet, items, saleId, at = new Date(), couponId 
     if (next.stampProgress === 4) award("stamp4", .10, period.expiresAt);
     if (next.stampProgress === 8) { award("stamp8", .15, period.expiresAt); next.stampProgress = 0; next.stampCycle = (next.stampCycle || 0) + 1; }
   }
-  let automaticHair = null;
-  if (hairVisit && ++next.hairVisits === 10) { award("hair10", .10); automaticHair=addedCoupons.at(-1); next.hairVisits = 0; }
-  const availableCoupons = next.coupons.filter(c => !c.usedAt && !c.expired && (c.kind === "hair10" ? hairVisit : eligible.length > 0));
-  let selected = null;
-  if (couponId) {
-    selected = availableCoupons.find(c => c.id === couponId);
-    if (!selected) throw new Error("優惠未達標、已使用、已到期或不適用於本次消費。");
-    selected.usedAt = timestamp;
-    selected.usedOnSaleId = saleId;
+  let earnedHairCoupon = null;
+  if (hairVisit && ++next.hairVisits === 10) {
+    award("hair10", .10);
+    earnedHairCoupon = addedCoupons.at(-1);
+    next.hairVisits = 0;
   }
-  // Every tenth visit applies immediately to one haircut/blow-dry service,
-  // not to other services/products on the same bill. Product 5% stays separate.
-  const hairCoupon=automaticHair || (selected?.kind==='hair10' ? selected : null);
-  if(hairCoupon){hairCoupon.usedAt=timestamp;hairCoupon.usedOnSaleId=saleId;}
-  const hairDiscount=hairCoupon ? Math.round(Math.round(Number(lines.find(isHairVisitItem).unitPrice)*100)*.1) : 0;
-  const ordinaryAndHair=ordinaryDiscount+hairDiscount;
-  // Existing optional stamp whole-bill promotions remain non-stacking.
-  const discount = selected && selected.kind!=='hair10' ? Math.max(Math.round(total*selected.rate),ordinaryAndHair) : ordinaryAndHair;
-  const receipt = { saleId, memberId: next.memberId, policyVersion: LOYALTY_VERSION, completedAt: timestamp, subtotal: total / 100, discount: discount / 100, finalAmount: (total - discount) / 100, stampEarningAmount: earningCents / 100, earnedStamps: earned, bonusStamps: bonus, hairVisitsEarned: hairVisit ? 1 : 0, couponId: selected?.id || null, discountLabel: selected ? ({hair10:"剪吹10次・全單9折",stamp4:"4印花里程碑・全單9折",stamp8:"8印花里程碑・全單85折"})[selected.kind] : ordinaryDiscount ? "會員產品95折" : "沒有折扣", stampProgress: next.stampProgress, hairVisits: next.hairVisits };
+  const availableCoupons = next.coupons.filter(c => !c.usedAt && !c.expired && (c.kind === "hair10" ? hairVisit : eligible.length > 0));
+  const appliedCoupon = couponId ? availableCoupons.find(c => c.id === couponId) : earnedHairCoupon;
+  if (couponId && !appliedCoupon) throw new Error("優惠未達標、已使用、已到期或不適用於本次消費。");
+  if (appliedCoupon) {
+    appliedCoupon.usedAt = timestamp;
+    appliedCoupon.usedOnSaleId = saleId;
+  }
+
+  // An explicit coupon takes precedence over the newly earned haircut coupon.
+  // The haircut coupon remains available if another coupon is applied.
+  const hairCoupon = appliedCoupon?.kind === "hair10" ? appliedCoupon : null;
+  const stampCoupon = hairCoupon ? null : appliedCoupon;
+  const hairLine = lines.find(isHairVisitItem);
+  const hairDiscount = hairCoupon ? Math.round(hairLine.cents / hairLine.quantity * hairCoupon.rate) : 0;
+  const productDiscount = stampCoupon ? 0 : ordinaryDiscount;
+  const discount = stampCoupon ? Math.round(total * stampCoupon.rate) : productDiscount + hairDiscount;
+  let discountLabel = productDiscount ? "會員產品95折" : "沒有折扣";
+  if (stampCoupon) {
+    discountLabel = stampCoupon.kind === "stamp4" ? "4印花里程碑・全單9折" : "8印花里程碑・全單85折";
+  } else if (hairCoupon) {
+    discountLabel = "第10次剪吹・該剪吹項目9折" + (productDiscount ? "＋產品95折" : "");
+  }
+  const automaticHairApplied = Boolean(earnedHairCoupon && earnedHairCoupon === appliedCoupon);
+  const receipt = {
+    saleId, memberId: next.memberId, policyVersion: LOYALTY_VERSION, completedAt: timestamp,
+    subtotal: total / 100, discount: discount / 100, finalAmount: (total - discount) / 100,
+    stampEarningAmount: earningCents / 100, earnedStamps: earned, bonusStamps: bonus,
+    hairVisitsEarned: hairVisit ? 1 : 0, couponId: appliedCoupon?.id || null, discountLabel,
+    stampProgress: next.stampProgress, hairVisits: next.hairVisits,
+    productDiscount: productDiscount / 100, hairDiscount: hairDiscount / 100, automaticHairApplied
+  };
   next.receipts[saleId] = receipt;
-  Object.assign(receipt,{productDiscount:ordinaryDiscount/100,hairDiscount:hairDiscount/100,automaticHairApplied:Boolean(automaticHair)});
-  if(hairCoupon && (!selected || selected.kind==='hair10')){receipt.couponId=hairCoupon.id;receipt.discountLabel='第10次剪吹・該剪吹項目9折'+(ordinaryDiscount?'＋產品95折':'');}
-  return { receipt, wallet: next, availableCoupons: availableCoupons.filter(c=>c!==automaticHair).map(c => ({...c})), addedCoupons: addedCoupons.map(c => ({...c})) };
+  return {
+    receipt, wallet: next,
+    availableCoupons: availableCoupons.filter(c => !(c === earnedHairCoupon && automaticHairApplied)).map(c => ({...c})),
+    addedCoupons: addedCoupons.map(c => ({...c}))
+  };
 }
 
 export function expiryNotices(members, wallets, at = new Date()) {

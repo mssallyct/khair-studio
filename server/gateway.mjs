@@ -3,7 +3,7 @@ import { accountName, can, requirePermission, memberFor, auditFor, privateText, 
 import { createRewardWallet, dateOnly, expiryNotices, membershipYear, quoteRewards, adjustRewardStamps, saleUnitPrice, referralRewardKind, awardReferralHairVisit } from "../js/loyalty-v2.js";
 import { hongKongDateKey, normalizeBirthday, normalizeHongKongPhone, birthdayStampAward } from "../js/rules.js";
 import { summarizeRevenue } from "../js/revenue.js";
-import { DemoStore } from "../js/demo-store.js";
+import { AppointmentConflictError, DemoStore } from "../js/demo-store.js";
 import { findMembersByPhone, normalizePhoneSearch } from "../js/member-search.js";
 import { prepareLegacyImport, reviewedOpening } from "./migration.mjs";
 import { newAdmin } from "./admin-management.mjs";
@@ -174,7 +174,6 @@ export function createGateway({ repository, authenticate, auth, allowedOrigins =
         }
         if(actionName){
           if(!Array.isArray(body.args) || body.args.length>2)throw failure(400,"請求格式錯誤。");
-          if(actionName==="updateAppointmentStatus" && !["pending","confirmed","completed","cancelled","no_show"].includes(body.args[1]))throw failure(400,"預約狀態無效。");
           if(actionName==="adjustStamps"){
             const input=body.args[0],wallet=data.rewardWallets?.[input?.memberId];
             if(!wallet || !String(input.reason||"").trim())throw failure(400,"請選擇已核對會員並填寫原因。");
@@ -305,7 +304,11 @@ export function createGateway({ repository, authenticate, auth, allowedOrigins =
         const result = {saleId:requestId,receipt:r};
         (data.checkoutRequests ||= {})[requestId] = {fingerprint,result};
         return result;
-        } catch(error) { if(!error.status)error.status=400;throw error; }
+        } catch(error) {
+          if(error instanceof AppointmentConflictError)throw failure(409,error.message);
+          if(!error.status)error.status=400;
+          throw error;
+        }
       });
       return reply(200,protectOutput(principal,result),headers);
     } catch (error) {

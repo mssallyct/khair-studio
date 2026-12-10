@@ -11,6 +11,7 @@ import { normalizeRemarks } from "./member-remarks.js";
 import { sortedActiveCatalog } from "./service-catalog.js";
 
 let api;
+let refreshRequest = 0;
 const root = document.querySelector("#app");
 const toastEl = document.querySelector("#toast");
 
@@ -22,6 +23,7 @@ const state = {
   adminAccounts: [],
   view: "dashboard",
   loading: false,
+  loadFailed: false,
   modal: null,
   selectedMemberId: null,
   saleItems: []
@@ -40,9 +42,8 @@ async function boot() {
     if (state.session) {
       state.profile = await api.getProfile();
       if (!state.profile || state.profile.role !== "admin") {
+        resetSession();
         await api.signOut();
-        state.session = null;
-        state.profile = null;
       }
     }
     await refresh();
@@ -51,21 +52,68 @@ async function boot() {
   }
 }
 
+function resetSession() {
+  refreshRequest++;
+  Object.assign(state, {
+    session: null,
+    profile: null,
+    data: null,
+    expiryNoticeRows: null,
+    adminAccounts: [],
+    view: "dashboard",
+    loading: false,
+    loadFailed: false,
+    modal: null,
+    selectedMemberId: null,
+    saleItems: []
+  });
+}
+
 async function refresh() {
-  state.expiryNoticeRows=null;
-  if (!state.profile) { state.data = null; render(); return; }
-  state.loading = true; render();
+  const profile = state.profile;
+  if (!profile) { render(); return; }
+  const request = ++refreshRequest;
+  state.loading = true;
+  render();
   try {
-    state.data = state.profile.role === "admin" ? displayDataFor(state.profile, await api.getAdminDashboard()) : await api.getMemberDashboard(state.profile.id);
-    if(api.backendMode)state.expiryNoticeRows=await api.getExpiryNotices();
-    state.adminAccounts = api.backendMode && !api.testingMode && can(state.profile,"admins.manage") ? await api.listAdmins() : [];
-  } catch (error) { toast(error.message, true); }
-  state.loading = false; render();
+    const data = profile.role === "admin" ? displayDataFor(profile, await api.getAdminDashboard()) : await api.getMemberDashboard(profile.id);
+    const expiryNoticeRows = api.backendMode ? await api.getExpiryNotices() : null;
+    const adminAccounts = api.backendMode && !api.testingMode && can(profile, "admins.manage") ? await api.listAdmins() : [];
+    if (request !== refreshRequest) return;
+    Object.assign(state, { data, expiryNoticeRows, adminAccounts, loadFailed: false });
+  } catch {
+    if (request !== refreshRequest) return;
+    const sessionExpired = api.backendMode && !(await api.getSession());
+    if (request !== refreshRequest) return;
+    if (sessionExpired) {
+      resetSession();
+      render();
+      toast("登入已失效，請重新登入。", true);
+      return;
+    }
+    state.loadFailed = true;
+  }
+  state.loading = false;
+  render();
 }
 
 function render() {
-  root.innerHTML = (api.testingMode ? `<aside class="test-banner"><strong>功能測試版・非正式營運</strong><br>只用虛構資料；資料僅存本裝置，不會同步。角色切換不驗證正式密碼，電話隱藏只供流程測試，並非安全保護。<br><a href="../">返回原有系統</a> · 切換角色請先登出。</aside>` : '') + (state.profile ? renderApp() : renderAuth());
+  const view = state.profile ? (state.data ? renderApp() : renderDataRecovery()) : renderAuth();
+  root.innerHTML = (api.testingMode ? `<aside class="test-banner"><strong>功能測試版・非正式營運</strong><br>只用虛構資料；資料僅存本裝置，不會同步。角色切換不驗證正式密碼，電話隱藏只供流程測試，並非安全保護。<br><a href="../">返回原有系統</a> · 切換角色請先登出。</aside>` : '') + view;
   bindForms();
+}
+
+function renderDataRecovery() {
+  const status = state.loading
+    ? `<p role="status">正在載入資料…</p>`
+    : `<div role="alert"><h1>暫時無法載入資料</h1></div>`;
+  return `<main class="auth-panel"><section class="auth-card">
+    ${status}
+    <div class="actions">
+      <button class="button primary" data-action="refresh" ${state.loading ? "disabled" : ""}>重試載入</button>
+      <button class="button ghost" data-action="logout">登出</button>
+    </div>
+  </section></main>`;
 }
 
 function renderAuth() {
@@ -117,8 +165,9 @@ function renderApp() {
     <main class="main">
       <header class="topbar">
         <div><p class="eyebrow">${admin ? "K.Hair Admin" : "K.Hair Member"}</p><h1>${viewTitle()}</h1><p class="muted">${todayText()}</p></div>
-        <div class="topbar-actions"><button class="icon-button mobile-menu" data-action="toggle-menu">☰</button>${can(state.profile,"export") ? `<button class="button ghost" data-action="export-data"><span>匯出 Excel</span>↓</button>` : ""}<button class="button ghost" data-action="refresh"><span>同步資料</span>↻</button></div>
+        <div class="topbar-actions"><button class="icon-button mobile-menu" data-action="toggle-menu">☰</button>${can(state.profile,"export") ? `<button class="button ghost" data-action="export-data"><span>匯出 Excel</span>↓</button>` : ""}<button class="button ghost" data-action="refresh" ${state.loading ? "disabled" : ""}><span>同步資料</span>↻</button></div>
       </header>
+      ${!state.loading && state.loadFailed ? `<p class="card" role="alert">暫時未能同步。正顯示上次成功載入嘅資料，請再試同步。</p>` : ""}
       ${state.loading ? `<div class="card"><p class="muted">正在載入資料…</p></div>` : admin ? renderAdminView() : renderMemberView()}
     </main>
     ${state.modal ? renderModal() : ""}
@@ -575,8 +624,8 @@ function backendSaleFinancials(){
   try{baseQuote=backendSaleQuote(null);quote=backendSaleQuote();}catch(e){error=e.message;}
   const catalog=activeCatalogItems(),stylists=activeStylistItems();
   const labels={hair10:"剪吹10次・9折",stamp4:"4印花・9折",stamp8:"8印花・85折"};
-  return `<label class="field"><span>印花優惠（選填）；第10次剪吹自動計算</span><select id="sale-coupon" name="couponId">${error && state.modal.couponId ? `<option selected disabled>原優惠不適用，請重新選擇</option>` : ""}<option value="">不使用印花優惠（產品及第10次剪吹仍自動計算）</option>${(baseQuote?.availableCoupons || []).map(c=>`<option value="${esc(c.id)}" ${c.id===state.modal.couponId?"selected":""}>${labels[c.kind]}</option>`).join("")}</select></label>
-    <p class="muted small">三款剪吹共同累積，第10次自動即單為一個剪吹項目打9折，不發印花；產品95折只計產品，其他服務不會因此打95折；其他服務及其加購產品按優惠前金額每滿$600得1印花（產品按95折計，剪吹金額不計入）。4印花獲9折後繼續累積，8印花獲85折後重新計算；同一消費新獲優惠可即時使用。</p>
+  return `<label class="field"><span>選擇本單優惠</span><select id="sale-coupon" name="couponId">${error && state.modal.couponId ? `<option selected disabled>原優惠不適用，請重新選擇</option>` : ""}<option value="">自動計算產品及第10次剪吹優惠</option>${(baseQuote?.availableCoupons || []).map(c=>`<option value="${esc(c.id)}" ${c.id===state.modal.couponId?"selected":""}>${labels[c.kind]}</option>`).join("")}</select></label>
+    <p class="muted small">三款剪吹共同累積，第10次可為一個剪吹項目打9折。選用印花優惠時，剪吹優惠會保留至下次。剪吹項目不發印花；產品95折只計產品，其他服務不會因此打95折；其他服務及其加購產品按優惠前金額每滿$600得1印花（產品按95折計，剪吹金額不計入）。4印花獲9折後繼續累積，8印花獲85折後重新計算；同一消費新獲優惠可即時使用。</p>
     ${error?`<p class="demo-note" role="alert">${esc(error)}</p>`:`<div class="sale-summary"><div><span>原價</span><strong>${formatMoney(quote.receipt.subtotal)}</strong></div>${saleDiscountRows(quote.receipt,!state.modal.couponId)}<div class="total"><span>實收</span><strong>${formatMoney(quote.receipt.finalAmount)}</strong></div><div><span>新增印花</span><strong>+${quote.receipt.earnedStamps}${quote.receipt.bonusStamps?`＋生日 ${quote.receipt.bonusStamps}`:""}</strong></div><div><span>本輪印花進度</span><strong>${quote.receipt.stampProgress}／8</strong></div><div><span>剪吹累積次數</span><strong>${quote.receipt.hairVisits}／10</strong></div></div>`}
     <button class="button primary full" type="submit" ${error || !stylists.length || state.saleItems.some(i=>!catalog.some(c=>c.id===i.catalogId)) ? "disabled" : ""}>確認消費、付款及更新優惠</button>`;
 }
@@ -692,6 +741,7 @@ function bindForms() {
 }
 
 root.addEventListener("click", async event => {
+  if (!state.profile) return;
   const view = event.target.closest("[data-view]")?.dataset.view;
   if (view) { if(!can(state.profile,view)){toast("你沒有此頁面權限。",true);return;} state.view = view; closeMenu(); render(); return; }
   const target = event.target.closest("[data-action]");
@@ -727,7 +777,12 @@ root.addEventListener("click", async event => {
     if (action === "view-member") { state.selectedMemberId=target.dataset.member; state.view="member-detail"; closeMenu(); render(); return; }
     if (action === "select-member-lookup") { selectMemberLookup(target); return; }
     if (action === "clear-member-lookup") { clearMemberLookup(target); return; }
-    if (action === "logout") { await api.signOut(); Object.assign(state,{session:null,profile:null,data:null,view:"dashboard",selectedMemberId:null}); render(); }
+    if (action === "logout") {
+      resetSession();
+      root.innerHTML = '<main class="auth-panel"><p role="status">正在登出…</p></main>';
+      try { await api.signOut(); } finally { render(); }
+      return;
+    }
     if (action === "refresh") await refresh();
     if (action === "export-data") { const fileName=downloadAdminWorkbook(displayDataFor(state.profile,state.data)); toast(`${fileName} 已匯出。`); }
     if (action === "toggle-menu") document.querySelector("#sidebar")?.classList.toggle("open");
@@ -798,8 +853,8 @@ async function onLogin(event) {
     state.session=await api.signIn(form.get("username"),form.get("password"));
     state.profile=await api.getProfile();
     if (!state.profile || state.profile.role !== "admin") {
+      resetSession();
       await api.signOut();
-      Object.assign(state,{session:null,profile:null,data:null});
       throw new Error("此系統只供管理員使用。");
     }
     state.view="dashboard";

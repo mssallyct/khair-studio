@@ -143,6 +143,56 @@ test('並行新客預約不會重複入會或重複預約',async()=>{
  const conflict=await h.call('/actions/createAppointment',{args:[newCustomerBooking({requestId:'other-booking-request-002',time:'12:00'})]});assert.equal(conflict.status,409);assert.equal(h.data().profiles.length,2);
 });
 
+test("取消預約後，過時確認不會復原舊預約或撞到替代預約", async () => {
+  const h = harness("sally");
+  h.data().catalog[0].duration_minutes = 60;
+  const slot = { memberId: "m1", stylistId: "sty-a", serviceId: "color", date: "2026-11-20", time: "11:00" };
+  const book = async () => {
+    const response = await h.call("/actions/createAppointment", { args: [slot] });
+    assert.equal(response.status, 200);
+    return (await response.json()).id;
+  };
+  const update = (id, status) => h.call("/actions/updateAppointmentStatus", { args: [id, status] });
+
+  const oldId = await book();
+  assert.equal((await update(oldId, "cancelled")).status, 200);
+  const newId = await book();
+
+  const saved = structuredClone(h.data());
+  const staleConfirmation = await update(oldId, "confirmed");
+  assert.equal(staleConfirmation.status, 409);
+  assert.match((await staleConfirmation.json()).error, /預約狀態已變更/);
+  assert.deepEqual(h.data(), saved);
+
+  assert.equal((await update(newId, "confirmed")).status, 200);
+  const confirmed = structuredClone(h.data());
+  assert.equal((await update(newId, "confirmed")).status, 200);
+  assert.deepEqual(h.data(), confirmed);
+  assert.equal((await update(newId, "pending")).status, 409);
+});
+
+test("預約轉為確認前會檢查已存在的重疊時段，首尾相接仍可確認", async () => {
+  const h = harness("sally");
+  const pending = h.data().appointments[0];
+  Object.assign(pending, { stylist_id: "sty-a", start_at: "2026-11-20T11:00:00+08:00", end_at: "2026-11-20T12:00:00+08:00" });
+  h.data().appointments.push({
+    ...pending, id: "previous-booking", status: "confirmed",
+    start_at: "2026-11-20T11:30:00+08:00", end_at: "2026-11-20T12:30:00+08:00"
+  });
+  const confirm = () => h.call("/actions/updateAppointmentStatus", { args: [pending.id, "confirmed"] });
+
+  const saved = structuredClone(h.data());
+  const conflict = await confirm();
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /所選時段已有預約/);
+  assert.deepEqual(h.data(), saved);
+
+  const adjacent = h.data().appointments.find(item => item.id === "previous-booking");
+  adjacent.start_at = "2026-11-20T12:00:00+08:00";
+  assert.equal((await confirm()).status, 200);
+  assert.equal(h.data().appointments.find(item => item.id === pending.id).status, "confirmed");
+});
+
 test('無姓名到期提醒獨立開放電話，其他頁及匯出仍按原權限',async()=>{
  for(const name of ['howood','sally','admin135','admin268','admin567','admin889','admin233']){
   const h=harness(name),m=h.data().profiles[0];m.name=' ';m.joined_date='2025-11-29';h.data().rewardWallets.m1=createRewardWallet(m,now);h.data().rewardWallets.m1.stampProgress=2;

@@ -1,10 +1,13 @@
-import { birthdayStampAward, calculateSale, hongKongDateKey, isValidBusinessSlot, normalizeBirthday, normalizeHongKongPhone, toHongKongIso } from "./rules.js";
+import { APPOINTMENT_LABELS, birthdayStampAward, calculateSale, hongKongDateKey, isValidBusinessSlot, normalizeBirthday, normalizeHongKongPhone, toHongKongIso } from "./rules.js";
 import { buildServiceCatalog, prepareServiceCatalogUpdate, SERVICE_CATALOG_BACKUP_KEY, SERVICE_CATALOG_REVISION } from "./service-catalog.js";
 import { dateOnly, membershipYear } from "./loyalty-v2.js";
 import { normalizeRemarks } from "./member-remarks.js";
 
 const STORAGE_KEY = "khair-demo-v1";
 const CREDENTIALS_KEY = "khair-admin-credentials-v2";
+const OPEN_APPOINTMENT_STATUSES = ["pending", "confirmed"];
+
+export class AppointmentConflictError extends Error {}
 
 const ADMIN_IDENTITIES = {
   sally: {
@@ -191,9 +194,8 @@ export class DemoStore {
     const startAt = toHongKongIso(date, time);
     const start = new Date(startAt).getTime();
     const end = start + service.duration_minutes * 60000;
-    const conflict = this.data.appointments.some(item => item.stylist_id === stylistId && !["cancelled", "no_show"].includes(item.status) && start < new Date(item.end_at).getTime() && end > new Date(item.start_at).getTime());
-    if (conflict) throw new Error("此髮型師在所選時段已有預約，請選擇其他時間。");
     const item = { id: this.id("apt"), member_id: memberId, stylist_id: stylistId, service_id: serviceId, start_at: startAt, end_at: new Date(end).toISOString(), status: status === "confirmed" ? "confirmed" : "pending", note: note || "", created_by: actor.id, created_at: new Date().toISOString() };
+    ensureAppointmentSlotAvailable(this.data.appointments, item);
     this.data.appointments.push(item);
     this.audit({ action: "appointment.created", label: "新增預約", targetType: "預約", targetId: item.id, summary: `${member.name} · ${service.name} · ${date} ${time}` });
     this.save(); return item;
@@ -288,7 +290,8 @@ export class DemoStore {
   async cancelAppointment(id, memberId) {
     const actor = this.actor();
     const item = this.data.appointments.find(a => a.id === id && a.member_id === memberId);
-    if (!item || !["pending", "confirmed"].includes(item.status)) throw new Error("此預約不能取消。");
+    if (!item) throw new Error("此預約不能取消。");
+    if (!OPEN_APPOINTMENT_STATUSES.includes(item.status)) throw new AppointmentConflictError("預約狀態已變更，請重新整理後核對。");
     item.status = "cancelled"; item.updated_by = actor.id;
     this.audit({ action: "appointment.cancelled", label: "取消預約", targetType: "預約", targetId: item.id, summary: `${memberLabel(this.data, item.member_id)} · ${serviceLabel(this.data, item.service_id)}` });
     this.save(); return item;
@@ -318,7 +321,13 @@ export class DemoStore {
     const actor = this.actor();
     const item = this.data.appointments.find(a => a.id === id);
     if (!item) throw new Error("找不到預約。");
+    if (typeof status !== "string" || !Object.hasOwn(APPOINTMENT_LABELS, status)) throw new Error("預約狀態無效。");
     const previousStatus = item.status;
+    if (previousStatus === status) return item;
+    if (!OPEN_APPOINTMENT_STATUSES.includes(previousStatus) || status === "pending") {
+      throw new AppointmentConflictError("預約狀態已變更，請重新整理後核對。");
+    }
+    if (status === "confirmed" || status === "completed") ensureAppointmentSlotAvailable(this.data.appointments, item);
     item.status = status; item.updated_by = actor.id;
     this.audit({ action: "appointment.status_updated", label: "更新預約狀態", targetType: "預約", targetId: item.id, summary: `${memberLabel(this.data, item.member_id)} · ${statusLabel(previousStatus)} → ${statusLabel(status)}` });
     this.save(); return item;
@@ -344,6 +353,9 @@ export class DemoStore {
     if (items.some(item => item.catalogId != null && !this.data.catalog.some(row => row.id === item.catalogId && row.active !== false))) throw new Error("請為所有消費項目選擇現行服務或產品。");
     const appointment = appointmentId ? this.data.appointments.find(item => item.id === appointmentId && item.member_id === memberId) : null;
     if (appointmentId && !appointment) throw new Error("找不到此會員的相關預約。");
+    if (appointment && !OPEN_APPOINTMENT_STATUSES.includes(appointment.status)) {
+      throw new AppointmentConflictError("此預約已處理，請重新整理後核對。");
+    }
     const selectedStylistId = stylistId || appointment?.stylist_id;
     const stylist = this.data.stylists.find(item => item.id === selectedStylistId && item.active !== false);
     if (!stylist) throw new Error("請選擇有效髮型師。");
@@ -449,7 +461,20 @@ function migrateData(data, accounts) {
 
 function memberLabel(data, id) { return data.profiles.find(item => item.id === id)?.name || "會員"; }
 function serviceLabel(data, id) { return data.catalog.find(item => item.id === id)?.name || "服務"; }
-function statusLabel(status) { return ({ pending: "待確認", confirmed: "已確認", completed: "已完成", cancelled: "已取消", no_show: "沒有出席" })[status] || status; }
+function statusLabel(status) { return APPOINTMENT_LABELS[status] || status; }
+
+function ensureAppointmentSlotAvailable(appointments, appointment) {
+  const start = new Date(appointment.start_at).getTime();
+  const end = new Date(appointment.end_at).getTime();
+  const conflict = appointments.some(item =>
+    item.id !== appointment.id &&
+    item.stylist_id === appointment.stylist_id &&
+    !["cancelled", "no_show"].includes(item.status) &&
+    start < new Date(item.end_at).getTime() &&
+    end > new Date(item.start_at).getTime()
+  );
+  if (conflict) throw new AppointmentConflictError("此髮型師在所選時段已有預約，請選擇其他時間。");
+}
 
 function seedData(accounts) {
   const now = new Date();

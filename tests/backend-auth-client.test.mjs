@@ -54,6 +54,35 @@ test("PostgreSQL adapter用鎖及參數化寫入；錯誤回滾且釋放連線",
   queries.length=0;await assert.rejects(()=>repository.transaction(()=>{throw new Error("stop");}),/stop/);assert.equal(queries.at(-1).sql,"ROLLBACK");assert.ok(!queries.some(q=>q.sql.startsWith("UPDATE")));assert.equal(released,2);
 });
 
+test("舊帳戶延遲回傳的401不會撤銷新帳戶，但新帳戶過期仍會登出", async () => {
+  const originalFetch = globalThis.fetch;
+  let finishOldRequest;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith("/login")) {
+      const { username } = JSON.parse(options.body);
+      return Response.json({ accessToken: `fixture-${username}`, profile: { id: username } });
+    }
+    if (options.headers.Authorization === "Bearer fixture-howood") {
+      return new Promise(resolve => { finishOldRequest = resolve; });
+    }
+    assert.equal(options.headers.Authorization, "Bearer fixture-sally");
+    return Response.json({ error: "登入已失效" }, { status: 401 });
+  };
+  try {
+    const client = new BackendApi({ backendUrl: "https://backend.test/api" });
+    await client.signIn("howood", "unused-synthetic");
+    const older = client.getProfile();
+    await client.signIn("sally", "unused-synthetic");
+    finishOldRequest(Response.json({ error: "登入已失效" }, { status: 401 }));
+    await assert.rejects(older, /登入已失效/);
+    assert.equal((await client.getSession()).user.id, "sally");
+    await assert.rejects(client.getProfile(), /登入已失效/);
+    assert.equal(await client.getSession(), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("資料分頁讀齊超過1000筆，不截短歷史；讀到不同版本則停止",async()=>{
   const previousFetch=globalThis.fetch;const rows=Array.from({length:1203},(_,i)=>({id:`s${i}`,final_amount:i}));let drift=false;
   globalThis.fetch=async url=>{

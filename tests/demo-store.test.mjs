@@ -183,6 +183,21 @@ test("髮型助理可新增及安全刪除並保留歷史資料", async () => {
   assert.equal(store.data.auditLog.at(-1).actor_username, "tester");
 });
 
+test("已取消的預約不能由過時的結帳頁重新標記為完成", async () => {
+  localStorage.clear();
+  const store = await createAuthenticatedStore();
+  await store.cancelAppointment("apt-1", "member-1");
+  const saved = structuredClone(store.data);
+
+  await assert.rejects(() => store.completeSale({
+    memberId: "member-1",
+    appointmentId: "apt-1",
+    stylistId: "sty-a",
+    items: [{ kind: "service", name: "洗剪吹", quantity: 1, unitPrice: 600 }]
+  }), /此預約已處理/);
+  assert.deepEqual(store.data, saved);
+});
+
 test("所有主要資料更新均記錄登入管理員", async () => {
   localStorage.clear();
   const store = await createAuthenticatedStore();

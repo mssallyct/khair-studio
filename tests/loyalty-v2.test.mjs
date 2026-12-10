@@ -78,6 +78,50 @@ test("一次跨多個里程碑保留餘數，每券唯一，不疊加產品折�
   assert.throws(()=>quote(q.wallet,items,"sale-1"),/已處理/);
 });
 
+test("混合消費選印花券時保留新剪吹優惠，剪吹次數重新開始", () => {
+  const items = [hair(), service(), product(200)];
+  for (const [progress, kind, finalAmount, nextProgress] of [[3, "stamp4", 871.2, 4], [7, "stamp8", 822.8, 0]]) {
+    const wallet = fresh();
+    Object.assign(wallet, {stampProgress: progress, hairVisits: 9});
+    const before = structuredClone(wallet);
+    const preview = quote(wallet, items, "mixed");
+    const stampCoupon = preview.availableCoupons.find(c => c.kind === kind);
+    const checkout = quote(wallet, items, "mixed", {couponId: stampCoupon.id});
+    const retainedHair = checkout.addedCoupons.find(c => c.kind === "hair10");
+
+    assert.equal(checkout.receipt.finalAmount, finalAmount);
+    assert.equal(checkout.receipt.couponId, stampCoupon.id);
+    assert.equal(checkout.receipt.productDiscount, 0);
+    assert.equal(checkout.receipt.hairDiscount, 0);
+    assert.equal(checkout.receipt.automaticHairApplied, false);
+    assert.equal(checkout.receipt.hairVisitsEarned, 1);
+    assert.equal(checkout.wallet.hairVisits, 0);
+    assert.equal(checkout.wallet.stampProgress, nextProgress);
+    assert.deepEqual(checkout.wallet.coupons.filter(c => c.usedAt).map(c => c.id), [stampCoupon.id]);
+    assert.deepEqual(rewardStatus(checkout.wallet, at).available.map(c => c.id), [retainedHair.id]);
+    assert.deepEqual(wallet, before);
+
+    const later = quote(checkout.wallet, [hair()], "later", {couponId: retainedHair.id});
+    assert.equal(later.receipt.finalAmount, 151.2);
+    assert.equal(later.receipt.couponId, retainedHair.id);
+    assert.equal(later.wallet.hairVisits, 1);
+    assert.throws(() => quote(later.wallet, [hair()], "reuse", {couponId: retainedHair.id}), /已使用/);
+  }
+});
+
+test("第10次剪吹如選用已有剪吹券，本次新剪吹券留待下次", () => {
+  const wallet = fresh();
+  wallet.hairVisits = 9;
+  wallet.coupons.push({id:"opening-hair", kind:"hair10", rate:.1, expiresAt:null, cycle:"reviewed-opening"});
+  const checkout = quote(wallet, [hair()], "mixed-hair", {couponId:"opening-hair"});
+  assert.equal(checkout.receipt.finalAmount, 151.2);
+  assert.equal(checkout.receipt.couponId, "opening-hair");
+  assert.equal(checkout.receipt.automaticHairApplied, false);
+  assert.equal(checkout.wallet.hairVisits, 0);
+  assert.deepEqual(checkout.wallet.coupons.filter(c => c.usedAt).map(c => c.id), ["opening-hair"]);
+  assert.deepEqual(rewardStatus(checkout.wallet, at).available.map(c => c.id), [checkout.addedCoupons[0].id]);
+});
+
 test("印花券不可用於淨產品或淨剪吹；剪吹券不可用於純其他服務",()=>{
   const wallet=fresh();wallet.stampProgress=3;wallet.hairVisits=9;
   const q=quote(wallet,[hair(),service()]);
