@@ -83,6 +83,101 @@ test("舊帳戶延遲回傳的401不會撤銷新帳戶，但新帳戶過期仍�
   }
 });
 
+for (const outcome of [
+  { label: "成功", status: 200, body: { ok: true } },
+  { label: "舊登入已失效", status: 401, body: { error: "登入已失效" } },
+  { label: "後端暫時無法處理", status: 503, body: { error: "後端暫時無法處理" }, error: /後端暫時無法處理/ },
+  { label: "離線", error: /offline/ }
+]) {
+  test(`登出立即清除本機登入，延遲回覆不影響新帳戶（${outcome.label}）`, async () => {
+    const originalFetch = globalThis.fetch;
+    const logoutRequests = [];
+    let finishLogout;
+    let logout;
+    globalThis.fetch = async (url, options) => {
+      if (url.endsWith("/login")) {
+        const { username } = JSON.parse(options.body);
+        return Response.json({ accessToken: `fixture-${username}`, profile: { id: username } });
+      }
+      assert.ok(url.endsWith("/logout"));
+      logoutRequests.push({ method: options.method, bearer: options.headers.Authorization });
+      if (logoutRequests.length > 1) return Response.json({ ok: true });
+      return new Promise((resolve, reject) => {
+        finishLogout = () => {
+          if (outcome.status) resolve(Response.json(outcome.body, { status: outcome.status }));
+          else reject(new Error("offline"));
+        };
+      });
+    };
+
+    try {
+      const client = new BackendApi({ backendUrl: "https://backend.test/api" });
+      await client.signIn("howood", "unused-synthetic");
+      logout = client.signOut();
+      assert.equal(await client.getSession(), null);
+
+      await client.signOut();
+      assert.deepEqual(logoutRequests, [{ method: "POST", bearer: "Bearer fixture-howood" }]);
+      await client.signIn("sally", "unused-synthetic");
+
+      finishLogout();
+      if (outcome.error) await assert.rejects(logout, outcome.error);
+      else await assert.doesNotReject(logout);
+      assert.equal((await client.getSession()).user.id, "sally");
+    } finally {
+      finishLogout?.();
+      await logout?.catch(() => {});
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+test("登出請求逾時只終止舊請求，新帳戶仍可使用", async t => {
+  const client = new BackendApi({ backendUrl: "https://backend.test/api" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/login")) {
+      const { username } = JSON.parse(options.body);
+      return Response.json({ accessToken: "fixture-" + username, profile: { id: username } });
+    }
+    assert.ok(url.endsWith("/logout"));
+    return new Promise((resolve, reject) => {
+      options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+    });
+  });
+  await client.signIn("howood", "fixture");
+  const pending = client.signOut();
+  await client.signIn("sally", "fixture");
+  t.mock.timers.tick(15000);
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal((await client.getSession()).user.id, "sally");
+});
+
+test("舊同步在登出後停止分頁，避免以新帳戶繼續讀取", async t => {
+  const client = new BackendApi({ backendUrl: "https://backend.test/api" });
+  let finishPage;
+  let pages = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/login")) {
+      const { username } = JSON.parse(options.body);
+      return Response.json({ accessToken: "fixture-" + username, profile: { id: username } });
+    }
+    if (url.endsWith("/logout")) return Response.json({ ok: true });
+    if (url.endsWith("/workspace")) return Response.json({ paged: true, revision: "1", collections: ["sales"] });
+    pages++;
+    if (pages > 1) return Response.json({ items: [], nextCursor: null, revision: "1" });
+    return new Promise(resolve => { finishPage = resolve; });
+  });
+  await client.signIn("howood", "fixture");
+  const oldRead = client.getAdminDashboard();
+  await new Promise(resolve => setImmediate(resolve));
+  await client.signOut();
+  await client.signIn("sally", "fixture");
+  finishPage(Response.json({ items: [], nextCursor: 250, revision: "1" }));
+  await assert.rejects(oldRead, /登入狀態已更新/);
+  assert.equal(pages, 1);
+});
+
 test("資料分頁讀齊超過1000筆，不截短歷史；讀到不同版本則停止",async()=>{
   const previousFetch=globalThis.fetch;const rows=Array.from({length:1203},(_,i)=>({id:`s${i}`,final_amount:i}));let drift=false;
   globalThis.fetch=async url=>{

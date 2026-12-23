@@ -77,7 +77,9 @@ async function refresh() {
   render();
   try {
     const data = profile.role === "admin" ? displayDataFor(profile, await api.getAdminDashboard()) : await api.getMemberDashboard(profile.id);
+    if (request !== refreshRequest) return;
     const expiryNoticeRows = api.backendMode ? await api.getExpiryNotices() : null;
+    if (request !== refreshRequest) return;
     const adminAccounts = api.backendMode && !api.testingMode && can(profile, "admins.manage") ? await api.listAdmins() : [];
     if (request !== refreshRequest) return;
     Object.assign(state, { data, expiryNoticeRows, adminAccounts, loadFailed: false });
@@ -151,13 +153,14 @@ function loginForm() {
 
 function renderApp() {
   const admin = state.profile.role === "admin";
+  const menuOpen = root.querySelector("#sidebar")?.classList?.contains("open");
   const nav = (admin ? [
     ["dashboard", "◫", "營運總覽"], ["appointments", "◷", "預約管理"], ["members", "◎", "會員管理"], ["sales", "$", "消費及印花"], ["settings", "⚙", "服務設定"], ["audit", "≡", "操作記錄"], ...(api.backendMode && !api.testingMode ? [["admins", "◎", "管理員管理"]] : [])
   ] : [
     ["dashboard", "⌂", "會員首頁"], ["book", "+", "立即預約"], ["appointments", "◷", "我的預約"], ["rewards", "✦", "電子印花"], ["profile", "◎", "會員資料"]
   ]).filter(([id]) => !admin || visibleViews(state.profile).includes(id));
   return `<div class="app-shell">
-    <aside class="sidebar" id="sidebar">
+    <aside class="sidebar${menuOpen ? " open" : ""}" id="sidebar">
       <div class="brand-lockup"><img class="brand-mark" src="assets/logo.png" alt="K.Hair Studio Logo"><span class="brand-name">K.Hair</span></div>
       <nav class="nav-list">${nav.map(([id, icon, label]) => `<button class="nav-item ${state.view === id ? "active" : ""}" data-view="${id}"><span class="nav-icon">${icon}</span>${label}</button>`).join("")}</nav>
       <div class="sidebar-user"><strong>${esc(state.profile.name)}</strong><span>登入：${esc(state.profile.username || state.profile.email || "管理員")}</span><button data-action="logout">登出</button></div>
@@ -779,8 +782,16 @@ root.addEventListener("click", async event => {
     if (action === "clear-member-lookup") { clearMemberLookup(target); return; }
     if (action === "logout") {
       resetSession();
-      root.innerHTML = '<main class="auth-panel"><p role="status">正在登出…</p></main>';
-      try { await api.signOut(); } finally { render(); }
+      const logoutVersion = refreshRequest;
+      const revocation = api.signOut();
+      render();
+      try {
+        await revocation;
+      } catch {
+        if (refreshRequest === logoutVersion && !state.session) {
+          toast("此裝置已登出，伺服器暫時未能確認。", true);
+        }
+      }
       return;
     }
     if (action === "refresh") await refresh();

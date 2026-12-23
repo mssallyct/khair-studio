@@ -6,12 +6,17 @@ export class BackendApi {
     if(url.protocol!=="https:" && !["localhost","127.0.0.1"].includes(url.hostname))throw new Error("後端必須使用HTTPS。");
     this.base=url.href.replace(/\/$/,"");this.token=null;this.profile=null;this.demoMode=false;this.backendMode=true;
   }
-  async request(path,{method="GET",body}={}){
+  async request(path, { method = "GET", body, token = this.token, signal } = {}) {
     // Use POST for authenticated reads as well: an older installed v19 worker
     // cached arbitrary GET responses regardless of Cache-Control.
     if(method==="GET"){method="POST";path=`/query${path}`;body={};}
-    const token = this.token;
-    const response=await fetch(`${this.base}${path}`,{method,headers:{"Content-Type":"application/json",...(token?{Authorization:`Bearer ${token}`}:{})},credentials:"omit",cache:"no-store",...(body?{body:JSON.stringify(body)}:{})});
+    const response = await fetch(`${this.base}${path}`, {
+      method, signal,
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      credentials: "omit", cache: "no-store", keepalive: path === "/logout",
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    if (path === "/logout" && response.status === 401) return;
     if (response.status === 401 && this.token === token) {
       this.token = null;
       this.profile = null;
@@ -21,10 +26,25 @@ export class BackendApi {
     return result;
   }
   async signIn(username,password){const r=await this.request("/login",{method:"POST",body:{username,password}});this.token=r.accessToken;this.profile=r.profile;return {user:{id:r.profile.id},expires_at:r.expiresAt};}
-  async signOut(){try{await this.request("/logout",{method:"POST",body:{}});}finally{this.token=null;this.profile=null;}}
+  async signOut() {
+    // Detach first. A late revocation must never clear a subsequent sign-in.
+    const token = this.token;
+    this.token = null;
+    this.profile = null;
+    if (!token) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      await this.request("/logout", { method: "POST", body: {}, token, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async getSession(){return this.token?{user:{id:this.profile.id}}:null;}
   async getProfile(){return this.token?this.request("/session"):null;}
   async getAdminDashboard(){
+    const sessionToken = this.token;
     const meta=await this.request("/workspace");
     if(!meta.paged || !Array.isArray(meta.collections))throw new Error("後端資料版本不相符，已停止載入。");
     const result={auditLog:[],rewardWallets:{}};
@@ -32,6 +52,7 @@ export class BackendApi {
       if(!["profiles","appointments","sales","saleItems","stamps","referrals","catalog","stylists","assistants","auditLog","rewardWallets"].includes(name))throw new Error("未知資料類別。");
       const rows=[];let cursor=0;
       while(cursor!==null){
+        if (this.token !== sessionToken) throw new Error("登入狀態已更新，已停止讀取舊資料。");
         const page=await this.request(`/records?collection=${name}&revision=${encodeURIComponent(meta.revision)}&cursor=${cursor}`);
         if(!Array.isArray(page.items) || page.revision!==meta.revision || page.nextCursor!==null && (!Number.isSafeInteger(page.nextCursor) || page.nextCursor<=cursor))throw new Error("資料讀取不完整，請重新載入。");
         rows.push(...page.items);cursor=page.nextCursor;

@@ -4,6 +4,34 @@ import { KhairApi } from "../js/api.js";
 
 function createApi() { return new KhairApi({demoMode:false,supabaseUrl:"https://example.invalid",supabaseAnonKey:"test-public-key"}); }
 
+test("舊版連線登出會即時清除已儲存的登入，舊回覆不會清除新帳戶", async t => {
+  const api = createApi();
+  const previousStorage = globalThis.localStorage;
+  const storage = new Map();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }
+  });
+  t.after(() => {
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else Object.defineProperty(globalThis, "localStorage", { configurable: true, value: previousStorage });
+  });
+  let finish;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.headers.Authorization, "Bearer first");
+    return new Promise(resolve => { finish = resolve; });
+  });
+  api.setSession({ access_token: "first" });
+  const logout = api.signOut();
+  assert.equal(await api.getSession(), null);
+  assert.equal(storage.size, 0);
+  api.setSession({ access_token: "second" });
+  finish(new Response(null, { status: 204 }));
+  await logout;
+  assert.equal((await api.getSession()).access_token, "second");
+  assert.equal(storage.size, 1);
+});
+
 test("完整讀取超過1000筆營業額，不受單頁或最近10筆限制", async () => {
   const api = createApi();
   const history = Array.from({length:1505},(_,i)=>({id:`sale-${i}`,final_amount:10}));

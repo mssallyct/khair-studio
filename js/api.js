@@ -26,8 +26,14 @@ export class KhairApi {
 
   async signOut() {
     if (this.demoMode) return this.demo.signOut();
-    if (this.session?.access_token) await fetch(`${this.config.supabaseUrl}/auth/v1/logout`, { method: "POST", headers: this.headers() }).catch(() => null);
+    const headers = this.session?.access_token ? this.headers() : null;
     this.setSession(null);
+    if (headers) {
+      const response = await fetch(`${this.config.supabaseUrl}/auth/v1/logout`, {
+        method: "POST", headers, keepalive: true
+      });
+      if (!response.ok && response.status !== 401) throw new Error("伺服器暫時未能確認登出。");
+    }
   }
 
   async getSession() { return this.demoMode ? this.demo.getSession() : this.session; }

@@ -87,7 +87,7 @@ test("次要資料同步失敗仍保留上一版資料，重試後成套更新",
   assert.equal(runInContext("state.adminAccounts[0].id", context), "updated-admin");
 });
 
-test("登出後舊同步回覆不會把前一個帳戶資料帶回來", async () => {
+test("登出即時顯示登入頁，舊同步及登出回覆不會干擾新帳戶", async () => {
   const context = renderContext();
   runInContext(`
     const oldDashboard = state.data;
@@ -105,10 +105,7 @@ test("登出後舊同步回覆不會把前一個帳戶資料帶回來", async ()
   `, context);
   const outdated = runInContext("refresh()", context);
   const logout = runInContext(`root.click({target:{closest:selector => selector === "[data-action]" ? {dataset:{action:"logout"}} : null}})`, context);
-  assert.match(runInContext("root.innerHTML", context), /正在登出/);
-  assert.doesNotMatch(runInContext("root.innerHTML", context), /管理員登入|營運總覽/);
-  runInContext("finishSignOut()", context);
-  await logout;
+  assert.doesNotMatch(runInContext("root.innerHTML", context), /正在登出|營運總覽|測試會員/);
   assert.match(runInContext("root.innerHTML", context), /管理員登入/);
   assert.equal(runInContext("state.data === null && state.modal === null && state.expiryNoticeRows === null && state.adminAccounts.length === 0 && state.saleItems.length === 0", context), true);
 
@@ -120,9 +117,31 @@ test("登出後舊同步回覆不會把前一個帳戶資料帶回來", async ()
   await runInContext("refresh()", context);
   runInContext("finishOldRequest(oldDashboard)", context);
   await outdated;
+  const beforeLogoutReply = runInContext("root.innerHTML", context);
+  runInContext("finishSignOut()", context);
+  await logout;
+  assert.equal(runInContext("root.innerHTML", context), beforeLogoutReply);
   const newView = runInContext("root.innerHTML", context);
   assert.match(newView, /新帳戶會員/);
   assert.doesNotMatch(newView, /測試會員|暫時未能同步/);
+});
+
+test("離線登出會顯示本機登出提示，保留登入表單", async () => {
+  const context = renderContext();
+  runInContext('toast = message => { globalThis.lastToast = message; }; api.signOut = async () => { throw new Error("offline"); };', context);
+  await runInContext('root.click({target:{closest:selector => selector === "[data-action]" ? {dataset:{action:"logout"}} : null}})', context);
+  assert.equal(runInContext("state.profile", context), null);
+  assert.match(runInContext("root.innerHTML", context), /管理員登入/);
+  assert.match(context.lastToast, /此裝置已登出/);
+  assert.doesNotMatch(context.lastToast, /offline/);
+});
+
+test("同步重畫時保留已開啟的側欄，以便操作登出", async () => {
+  const context = renderContext();
+  runInContext('state.modal = null; api.getAdminDashboard = async () => state.data;', context);
+  runInContext('root.querySelector = selector => selector === "#sidebar" ? {classList:{contains:name => name === "open"}} : null;', context);
+  await runInContext("refresh()", context);
+  assert.match(runInContext("root.innerHTML", context), /class="sidebar open"/);
 });
 
 test("同步時登入失效會清除舊會員資料並返回登入頁", async () => {
