@@ -5,6 +5,7 @@ import { createContext, runInContext } from "node:vm";
 import * as rules from "../js/rules.js";
 import { normalizeRemarks } from "../js/member-remarks.js";
 import { summarizeRevenue } from "../js/revenue.js";
+import { mountRevenueView } from "../js/revenue-view.js";
 import { buildMemberDetail } from "../js/member-detail.js";
 import { buildServiceCatalog, sortedActiveCatalog } from "../js/service-catalog.js";
 import * as access from "../js/access-policy.js";
@@ -17,11 +18,12 @@ import { webcrypto } from "node:crypto";
 const source = readFileSync(new URL("../js/app.js",import.meta.url),"utf8").replace(/^import .*;\r?\n/gm,"").replace("boot();","");
 function renderContext() {
   const root = {
+    classList: { remove() {} },
     addEventListener(event, handler) { this[event] = handler; },
     querySelector() { return null; },
     querySelectorAll() { return []; }
   };
-  const context = createContext({...rules,...access,...rewardViews,normalizeRemarks,sortedActiveCatalog,quoteRewards,rewardStatus,crypto:webcrypto,structuredClone,summarizeRevenue,buildMemberDetail,document:{querySelector:()=>root}});
+  const context = createContext({...rules,...access,...rewardViews,normalizeRemarks,sortedActiveCatalog,quoteRewards,rewardStatus,crypto:webcrypto,structuredClone,summarizeRevenue,mountRevenueView,buildMemberDetail,document:{querySelector:()=>root}});
   runInContext(source,context);
   runInContext('state.profile={id:"admin-howood",username:"howood",name:"Howood",role:"admin",active:true};',context);
   runInContext(`api={demoMode:true}; state.data={profiles:[{id:"member-1",name:"測試會員",role:"member"}],appointments:[],sales:[],catalog:[{id:"svc",kind:"service",name:"護理",price:600,active:true}],stylists:[{id:"sty-a",name:"髮型師",active:true}],assistants:[],stamps:[{member_id:"member-1",delta:3}]}; state.modal={type:"sale",memberId:"member-1",redemption:4}; state.saleItems=[{catalogId:"svc",kind:"service",name:"護理",quantity:1,unitPrice:600}];`,context);
@@ -502,4 +504,36 @@ test("項目選單只有30個新服務；舊預約結帳必須重新選擇，歷
   assert.equal(runInContext("state.data.catalog[0].price",context),780);
   assert.doesNotMatch(runInContext("appointmentModal()",context),/value="old-color"|舊染髮/);
   assert.doesNotMatch(runInContext("renderBooking()",context),/value="old-color"|舊染髮/);
+});
+
+test("Howood 可從總覽直接開啟指定月份，登出後清除報表篩選", async () => {
+  const context = renderContext();
+  runInContext('state.modal = null; state.revenueFilters = {query: "測試會員", min: "20"};', context);
+  const html = runInContext("renderApp()", context);
+  assert.match(html, /data-view="revenue-details"/);
+  const month = html.match(/data-view="revenue-details" data-month="(\d{4}-\d{2})"/)?.[1];
+  assert.ok(month);
+  context.month = month;
+  await runInContext('root.click({target:{closest: selector => selector === "[data-view]" ? {dataset:{view:"revenue-details", month}} : null}})', context);
+  assert.equal(runInContext("state.view", context), "revenue-details");
+  assert.match(runInContext("root.innerHTML", context), /id="revenue-report"/);
+  assert.match(runInContext("root.innerHTML", context), /匯出完整 Excel/);
+  assert.deepEqual(structuredClone(runInContext("state.revenueFilters", context)), {month});
+  runInContext('state.revenueFilters.query = "測試會員"; resetSession()', context);
+  assert.deepEqual(structuredClone(runInContext("state.revenueFilters", context)), {});
+});
+
+test("其他帳戶不可從選單或直接開啟 Howood 的營業額明細，Sally 保留總覽及原有匯出", () => {
+  const context = renderContext();
+  for (const username of [...access.ACCOUNT_NAMES.filter(name => name !== "howood"), "newstaff"]) {
+    context.username = username;
+    runInContext('state.modal=null; state.view="dashboard"; state.profile={id:username,username,name:username,role:"admin",active:true};', context);
+    const home = runInContext("renderApp()", context);
+    assert.doesNotMatch(home, /data-view="revenue-details"|id="revenue-report"/);
+    assert.equal(home.includes("今日營業額"), username === "sally");
+    assert.equal(home.includes('data-action="export-data"'), username === "sally");
+    assert.match(runInContext('state.view="revenue-details"; renderAdminView()', context), /沒有此頁面權限/);
+    assert.throws(() => runInContext("mountRevenueView({},state.profile,state.data)", context), {status: 403});
+  }
+  assert.throws(() => mountRevenueView({}, {username:"howood",role:"admin",active:false}, {}), {status: 401});
 });

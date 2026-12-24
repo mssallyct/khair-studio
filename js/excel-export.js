@@ -1,4 +1,5 @@
 import { summarizeRevenue } from "./revenue.js";
+import { revenueHistory } from "./revenue-report.js";
 import { formatBirthday, membershipInfo } from "./rules.js";
 import { rewardStatus } from "./loyalty-v2.js";
 import { normalizeRemarks } from "./member-remarks.js";
@@ -158,13 +159,11 @@ function buildSheets(data, exportedAt) {
       headers: ["消費編號", "完成時間（香港）", "會員姓名", "香港電話", "原價", "折扣", "實收營業額", "累計營業額", "跟進髮型師", "跟進髮型助理", "完成者"],
       // All recorded transactions, oldest first. Never restrict to this month
       // or the UI's recent-sales list. Existing historical sales stay unchanged.
-      rows: (() => {
-        let cumulativeCents = 0;
-        return [...sales].sort((a, b) => new Date(a.completed_at) - new Date(b.completed_at) || String(a.id).localeCompare(String(b.id))).map(item => {
-          cumulativeCents += Math.round((Number(item.final_amount || 0) + Number.EPSILON) * 100);
-          return [item.id, dateTime(item.completed_at), memberName(item.member_id), memberPhone(item.member_id), currency(item.subtotal), currency(item.discount), currency(item.final_amount), currency(cumulativeCents / 100), stylistName(item.stylist_id), assistantName(item.assistant_id), adminName(item.completed_by)];
-        });
-      })()
+      rows: revenueHistory(sales).map(({ sale, cumulative }) => [
+        sale.id, dateTime(sale.completed_at), memberName(sale.member_id), memberPhone(sale.member_id),
+        currency(sale.subtotal), currency(sale.discount), currency(sale.final_amount), currency(cumulative),
+        stylistName(sale.stylist_id), assistantName(sale.assistant_id), adminName(sale.completed_by)
+      ])
     }
   ];
 }

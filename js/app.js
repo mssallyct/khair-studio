@@ -4,6 +4,7 @@ import { downloadAdminWorkbook } from "./excel-export.js";
 import { findMembersByPhone, normalizePhoneSearch } from "./member-search.js";
 import { buildMemberDetail } from "./member-detail.js";
 import { summarizeRevenue } from "./revenue.js";
+import { mountRevenueView } from "./revenue-view.js";
 import { can, visibleViews, displayDataFor } from "./access-policy.js";
 import { expiryNoticeView, memberRewardView } from "./reward-views.js";
 import { quoteRewards, rewardStatus } from "./loyalty-v2.js";
@@ -21,6 +22,7 @@ const state = {
   data: null,
   expiryNoticeRows: null,
   adminAccounts: [],
+  revenueFilters: {},
   view: "dashboard",
   loading: false,
   loadFailed: false,
@@ -60,6 +62,7 @@ function resetSession() {
     data: null,
     expiryNoticeRows: null,
     adminAccounts: [],
+    revenueFilters: {},
     view: "dashboard",
     loading: false,
     loadFailed: false,
@@ -155,7 +158,7 @@ function renderApp() {
   const admin = state.profile.role === "admin";
   const menuOpen = root.querySelector("#sidebar")?.classList?.contains("open");
   const nav = (admin ? [
-    ["dashboard", "◫", "營運總覽"], ["appointments", "◷", "預約管理"], ["members", "◎", "會員管理"], ["sales", "$", "消費及印花"], ["settings", "⚙", "服務設定"], ["audit", "≡", "操作記錄"], ...(api.backendMode && !api.testingMode ? [["admins", "◎", "管理員管理"]] : [])
+    ["dashboard", "◫", "營運總覽"], ["appointments", "◷", "預約管理"], ["members", "◎", "會員管理"], ["sales", "$", "消費及印花"], ["revenue-details", "▥", "營業額明細"], ["settings", "⚙", "服務設定"], ["audit", "≡", "操作記錄"], ...(api.backendMode && !api.testingMode ? [["admins", "◎", "管理員管理"]] : [])
   ] : [
     ["dashboard", "⌂", "會員首頁"], ["book", "+", "立即預約"], ["appointments", "◷", "我的預約"], ["rewards", "✦", "電子印花"], ["profile", "◎", "會員資料"]
   ]).filter(([id]) => !admin || visibleViews(state.profile).includes(id));
@@ -168,7 +171,7 @@ function renderApp() {
     <main class="main">
       <header class="topbar">
         <div><p class="eyebrow">${admin ? "K.Hair Admin" : "K.Hair Member"}</p><h1>${viewTitle()}</h1><p class="muted">${todayText()}</p></div>
-        <div class="topbar-actions"><button class="icon-button mobile-menu" data-action="toggle-menu">☰</button>${can(state.profile,"export") ? `<button class="button ghost" data-action="export-data"><span>匯出 Excel</span>↓</button>` : ""}<button class="button ghost" data-action="refresh" ${state.loading ? "disabled" : ""}><span>同步資料</span>↻</button></div>
+        <div class="topbar-actions"><button class="icon-button mobile-menu" data-action="toggle-menu">☰</button>${can(state.profile,"export") ? `<button class="button ghost" data-action="export-data"><span>${state.view === "revenue-details" ? "匯出完整 Excel" : "匯出 Excel"}</span>↓</button>` : ""}<button class="button ghost" data-action="refresh" ${state.loading ? "disabled" : ""}><span>同步資料</span>↻</button></div>
       </header>
       ${!state.loading && state.loadFailed ? `<p class="card" role="alert">暫時未能同步。正顯示上次成功載入嘅資料，請再試同步。</p>` : ""}
       ${state.loading ? `<div class="card"><p class="muted">正在載入資料…</p></div>` : admin ? renderAdminView() : renderMemberView()}
@@ -179,7 +182,7 @@ function renderApp() {
 
 function viewTitle() {
   if(state.view==="admins")return "管理員管理";
-  const map = { dashboard: "今日狀況", book: "預約服務", appointments: state.profile.role === "admin" ? "預約管理" : "我的預約", rewards: "電子印花", profile: "會員資料", members: "會員管理", "member-detail": "會員資料", sales: "消費及印花", settings: "服務設定", audit: "操作記錄" };
+  const map = { dashboard: "今日狀況", book: "預約服務", appointments: state.profile.role === "admin" ? "預約管理" : "我的預約", rewards: "電子印花", profile: "會員資料", members: "會員管理", "member-detail": "會員資料", sales: "消費及印花", "revenue-details": "營業額明細", settings: "服務設定", audit: "操作記錄" };
   return map[state.view] || "K.Hair Studio";
 }
 
@@ -259,6 +262,7 @@ function renderAdminView() {
   if (state.view === "member-detail") return renderMemberDetail();
   if (state.view === "members") return renderMembers();
   if (state.view === "sales") return renderSales();
+  if (state.view === "revenue-details") return `<div id="revenue-report"></div>`;
   if (state.view === "settings") return renderSettings();
   if (state.view === "audit") return renderAuditLog();
   if (state.view === "admins") return renderAdmins();
@@ -288,8 +292,8 @@ function renderAdminDashboard() {
       <section class="card"><div class="card-head"><h2>待確認預約</h2><button class="text-button" data-view="appointments">管理全部</button></div>${adminAppointmentList(pending.slice(0,5))}</section>
       <section class="card"><div class="card-head"><h2>今日行程</h2><span class="muted small">11:00–21:00</span></div>${adminAppointmentList(todayAppointments.sort((a,b)=>new Date(a.start_at)-new Date(b.start_at)))}</section>
     </div>
-    <section class="card"><div class="card-head"><div><h2>歷月營業額</h2><p class="muted small">按實收金額統計，月份轉換不會清除過往消費。</p></div><button class="button ghost small" data-action="export-data">匯出 Excel</button></div>
-      <div class="table-wrap"><table><thead><tr><th>月份（香港）</th><th>消費宗數</th><th>營業額</th></tr></thead><tbody>${revenue.months.map(item => `<tr><td>${item.month}</td><td>${item.count}</td><td>${formatMoney(item.revenue)}</td></tr>`).join("")}</tbody><tfoot><tr><th>歷來總營業額</th><td></td><th>${formatMoney(revenue.totalRevenue)}</th></tr></tfoot></table></div>
+    <section class="card"><div class="card-head"><div><h2>歷月營業額</h2><p class="muted small">按實收金額統計，月份轉換不會清除過往消費。</p></div>${can(state.profile,"revenue-details") ? `<button class="button small" data-view="revenue-details">營業額明細</button>` : `<button class="button ghost small" data-action="export-data">匯出 Excel</button>`}</div>
+      <div class="table-wrap"><table><thead><tr><th>月份（香港）</th><th>消費宗數</th><th>營業額</th></tr></thead><tbody>${revenue.months.map(item => `<tr><td>${can(state.profile,"revenue-details") ? `<button class="text-button" data-view="revenue-details" data-month="${item.month}">${item.month} ›</button>` : item.month}</td><td>${item.count}</td><td>${formatMoney(item.revenue)}</td></tr>`).join("")}</tbody><tfoot><tr><th>歷來總營業額</th><td></td><th>${formatMoney(revenue.totalRevenue)}</th></tr></tfoot></table></div>
       ${api.demoMode ? `<p class="demo-note">目前資料只保存在此瀏覽器／裝置，未接駁雲端備份。請定期匯出 Excel；清除網站資料或更換裝置可能令紀錄無法取回。</p>` : ""}
     </section>
   </div>`;
@@ -698,6 +702,8 @@ function stampLedgerList(items, admin = false) {
 }
 
 function bindForms() {
+  const report = root.querySelector("#revenue-report");
+  if (report) mountRevenueView(report, state.profile, state.data, state.revenueFilters);
   root.querySelector("#member-remarks-form")?.addEventListener("submit",onMemberRemarks);
   root.querySelector("#admin-form")?.addEventListener("submit",onAdminAccount);
   root.querySelector("#legacy-import-form")?.addEventListener("submit",onLegacyImport);
@@ -745,8 +751,17 @@ function bindForms() {
 
 root.addEventListener("click", async event => {
   if (!state.profile) return;
-  const view = event.target.closest("[data-view]")?.dataset.view;
-  if (view) { if(!can(state.profile,view)){toast("你沒有此頁面權限。",true);return;} state.view = view; closeMenu(); render(); return; }
+  const navigation = event.target.closest("[data-view]");
+  const view = navigation?.dataset.view;
+  if (view) {
+    if (!can(state.profile,view)) { toast("你沒有此頁面權限。",true); return; }
+    if (view === "revenue-details" && navigation.dataset.month) state.revenueFilters = {month: navigation.dataset.month};
+    state.view = view;
+    closeMenu();
+    render();
+    if (view === "revenue-details") root.querySelector(".main")?.scrollIntoView({block: "start"});
+    return;
+  }
   const target = event.target.closest("[data-action]");
   if (!target) return;
   const { action } = target.dataset;

@@ -17,7 +17,7 @@ export function can(principal, action) {
   const name = accountName(principal);
   if (!name) return false;
   if (action === "phone.search") return true;
-  if (["phone.read","migration","admins","admins.manage"].includes(action)) return name === "howood";
+  if (["phone.read","migration","admins","admins.manage","revenue-details"].includes(action)) return name === "howood";
   return COMMON.has(action) || OWNER_ONLY.has(action) && OWNERS.has(name);
 }
 
@@ -30,7 +30,7 @@ export function requirePermission(principal, action) {
 }
 
 export function visibleViews(principal) {
-  return ["dashboard", "appointments", "members", "sales", "settings", "audit", "admins"].filter(view => can(principal, view));
+  return ["dashboard", "appointments", "members", "sales", "revenue-details", "settings", "audit", "admins"].filter(view => can(principal, view));
 }
 
 export function homeSections(principal) {
